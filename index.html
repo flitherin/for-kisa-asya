@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <title>Для милой Кисы</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #000;
+    }
+    body {
+      position: fixed;
+      inset: 0;
+      height: 100dvh;
+      overflow: hidden;
+      touch-action: none;
+      overscroll-behavior: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-text-size-adjust: 100%;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    #message {
+      position: fixed;
+      z-index: 1;
+      left: 50%;
+      bottom: max(12%, calc(env(safe-area-inset-bottom, 0px) + 52px));
+      width: min(88vw, 560px);
+      margin: 0;
+      transform: translate(-50%, 12px);
+      color: #ffe8f2;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: clamp(22px, 6.4vw, 34px);
+      font-weight: 300;
+      line-height: 1.4;
+      letter-spacing: 0.015em;
+      text-align: center;
+      text-wrap: balance;
+      text-shadow: 0 0 14px rgba(255, 111, 177, 0.65), 0 0 36px rgba(255, 65, 151, 0.35);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      will-change: opacity, transform;
+    }
+    @media (max-width: 360px) {
+      #message { font-size: 21px; width: 90vw; }
+    }
+    @media (max-height: 500px) and (orientation: landscape) {
+      #message {
+        bottom: max(8%, calc(env(safe-area-inset-bottom, 0px) + 24px));
+        font-size: clamp(18px, 4.5vh, 26px);
+      }
+    }
+  </style>
+</head>
+<body>
+  <p id="message" aria-live="polite">ты мне очень нравишься, милая Киса</p>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.159.0/three.min.js"></script>
+  <script>
+    (() => {
+      'use strict';
+
+      // Все основные настройки анимации собраны здесь.
+      const CONFIG = {
+        particles: 52000,
+        mobileParticles: 22000,
+        mobileBreakpoint: 600,
+        pointSize: 2.1,
+        mobilePointSize: 1.8,
+        maxPixelRatio: 1.75,
+        mobileMaxPixelRatio: 1.5,
+        durations: {
+          birth: 1,
+          bloom: 5,
+          hold: 3,
+          scatter: 3,
+          pause: 4
+        },
+        colors: {
+          edge: 0xfff0f7,
+          base: 0xc41470,
+          scatter: 0xffc24a
+        },
+        camera: {
+          fov: 42,
+          z: 8.6,
+          height: 5.4,
+          lookAtY: 0.75,
+          parallax: 0.38
+        },
+        bloom: {
+          maxDelay: 1.8
+        },
+        scatter: {
+          speed: 1.25,
+          noise: 0.85,
+          gravity: 0.22
+        }
+      };
+
+      const TAU = Math.PI * 2;
+      const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+      const smoothstep = value => {
+        const t = clamp(value, 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const easeOutCubic = value => 1 - Math.pow(1 - clamp(value, 0, 1), 3);
+      const mix = (a, b, amount) => a + (b - a) * amount;
+
+      function isCompactScreen() {
+        return isIPhone || window.innerWidth < CONFIG.mobileBreakpoint;
+      }
+
+      function getPixelRatio() {
+        const limit = isCompactScreen() ? CONFIG.mobileMaxPixelRatio : CONFIG.maxPixelRatio;
+        return Math.min(window.devicePixelRatio || 1, limit);
+      }
+
+      const scene = new THREE.Scene();
+      const message = document.getElementById('message');
+      const isIPhone = /iPhone|iPod/.test(navigator.userAgent);
+      const camera = new THREE.PerspectiveCamera(
+        CONFIG.camera.fov,
+        window.innerWidth / window.innerHeight,
+        0.1,
+        100
+      );
+      const renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        alpha: false,
+        powerPreference: 'high-performance'
+      });
+      renderer.setPixelRatio(getPixelRatio());
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setClearColor(0x000000, 1);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      document.body.appendChild(renderer.domElement);
+
+      // Мягкая круглая частица без внешних изображений.
+      function createParticleTexture() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 64;
+        const context = canvas.getContext('2d');
+        const gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
+        gradient.addColorStop(0, 'rgba(255,255,255,1)');
+        gradient.addColorStop(0.22, 'rgba(255,255,255,0.95)');
+        gradient.addColorStop(0.55, 'rgba(255,255,255,0.42)');
+        gradient.addColorStop(1, 'rgba(255,255,255,0)');
+        context.fillStyle = gradient;
+        context.fillRect(0, 0, 64, 64);
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        return texture;
+      }
+
+      const particleTexture = createParticleTexture();
+      const material = new THREE.PointsMaterial({
+        size: CONFIG.pointSize,
+        sizeAttenuation: false,
+        map: particleTexture,
+        transparent: true,
+        opacity: 0,
+        vertexColors: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+
+      let geometry;
+      let points;
+      let positions;
+      let targets;
+      let colors;
+      let baseColors;
+      let velocities;
+      let initialVelocities;
+      let delays;
+      let speeds;
+      let radialDistances;
+      let phases;
+      let particleCount = 0;
+      let previousPhase = -1;
+      let cycleStart = 0;
+      let previousTime = 0;
+      let mouseX = 0;
+      let mouseY = 0;
+      let cameraX = 0;
+      let cameraY = 0;
+
+      const birthEnd = CONFIG.durations.birth;
+      const bloomEnd = birthEnd + CONFIG.durations.bloom;
+      const holdEnd = bloomEnd + CONFIG.durations.hold;
+      const scatterEnd = holdEnd + CONFIG.durations.scatter;
+      const cycleDuration = scatterEnd + CONFIG.durations.pause;
+
+      const edgeColor = new THREE.Color(CONFIG.colors.edge);
+      const baseColor = new THREE.Color(CONFIG.colors.base);
+      const scatterColor = new THREE.Color(CONFIG.colors.scatter);
+
+      // Создаёт розу из шести слоёв лепестков с разными изгибами.
+      function createFlower() {
+        const mobile = isCompactScreen();
+        const newCount = mobile ? CONFIG.mobileParticles : CONFIG.particles;
+        material.size = mobile ? CONFIG.mobilePointSize : CONFIG.pointSize;
+        if (newCount === particleCount && points) return;
+
+        if (points) {
+          scene.remove(points);
+          geometry.dispose();
+        }
+
+        particleCount = newCount;
+        positions = new Float32Array(particleCount * 3);
+        targets = new Float32Array(particleCount * 3);
+        colors = new Float32Array(particleCount * 3);
+        baseColors = new Float32Array(particleCount * 3);
+        velocities = new Float32Array(particleCount * 3);
+        initialVelocities = new Float32Array(particleCount * 3);
+        delays = new Float32Array(particleCount);
+        speeds = new Float32Array(particleCount);
+        radialDistances = new Float32Array(particleCount);
+        phases = new Float32Array(particleCount);
+
+        const layers = 6;
+        const particlesPerLayer = Math.floor(particleCount / layers);
+        let index = 0;
+
+        for (let layer = 0; layer < layers; layer++) {
+          const layerRatio = layer / (layers - 1);
+          const petalCount = 5 + Math.floor(layerRatio * 3);
+          const count = layer === layers - 1
+            ? particleCount - index
+            : particlesPerLayer;
+
+          for (let j = 0; j < count; j++, index++) {
+            const petal = Math.floor(Math.random() * petalCount);
+            const angleOffset = petal * TAU / petalCount + layer * 0.51;
+            const u = Math.pow(Math.random(), 0.72); // Расстояние от основания лепестка.
+            const v = Math.random() * 2 - 1;        // Положение поперёк лепестка.
+            const width = Math.pow(Math.sin(Math.PI * u), 0.62);
+            const theta = angleOffset + v * width * (0.48 + layerRatio * 0.08);
+            const rose = 0.88 + 0.12 * Math.cos(petalCount * theta);
+            const radius = (0.18 + u * (1.15 + layerRatio * 1.05)) * rose;
+            const cupping = (1 - layerRatio) * 1.5 * Math.sin(u * Math.PI * 0.72);
+            const outerCurl = layerRatio * 0.72 * Math.pow(u, 2.6);
+            const edgeLift = 0.22 * v * v * width;
+            const ripple = 0.055 * Math.sin(theta * petalCount * 2 + layer) * u;
+            const y = 0.12 + layerRatio * 0.12 + cupping - outerCurl + edgeLift + ripple;
+            const thickness = (Math.random() - 0.5) * (0.025 + 0.025 * layerRatio);
+            const i3 = index * 3;
+
+            targets[i3] = Math.cos(theta) * (radius + thickness);
+            targets[i3 + 1] = y + thickness;
+            targets[i3 + 2] = Math.sin(theta) * (radius + thickness);
+            positions[i3] = 0;
+            positions[i3 + 1] = 0;
+            positions[i3 + 2] = 0;
+
+            // Края светлее, основание и внутренние слои насыщеннее.
+            const colorMix = clamp(0.12 + u * 0.76 + layerRatio * 0.12, 0, 1);
+            const brightness = 0.88 + Math.random() * 0.18;
+            baseColors[i3] = mix(baseColor.r, edgeColor.r, colorMix) * brightness;
+            baseColors[i3 + 1] = mix(baseColor.g, edgeColor.g, colorMix) * brightness;
+            baseColors[i3 + 2] = mix(baseColor.b, edgeColor.b, colorMix) * brightness;
+            colors[i3] = baseColors[i3];
+            colors[i3 + 1] = baseColors[i3 + 1];
+            colors[i3 + 2] = baseColors[i3 + 2];
+
+            radialDistances[index] = Math.sqrt(radius * radius + y * y);
+            delays[index] = (radialDistances[index] / 2.65) * CONFIG.bloom.maxDelay
+              + Math.random() * 0.22;
+            speeds[index] = 2.5 + Math.random() * 1.8;
+            phases[index] = Math.random() * TAU;
+
+            // Направление разлёта сохраняет общее движение наружу, но не выглядит механическим.
+            const outward = 0.55 + Math.random() * CONFIG.scatter.speed;
+            initialVelocities[i3] = Math.cos(theta) * outward + (Math.random() - 0.5) * 0.85;
+            initialVelocities[i3 + 1] = 0.35 + Math.random() * 1.15;
+            initialVelocities[i3 + 2] = Math.sin(theta) * outward + (Math.random() - 0.5) * 0.85;
+            velocities[i3] = initialVelocities[i3];
+            velocities[i3 + 1] = initialVelocities[i3 + 1];
+            velocities[i3 + 2] = initialVelocities[i3 + 2];
+          }
+        }
+
+        geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.8, 0), 30);
+        points = new THREE.Points(geometry, material);
+        points.frustumCulled = false;
+        scene.add(points);
+        resetParticles();
+      }
+
+      // Переводит все частицы обратно в светящуюся точку без новых объектов.
+      function resetParticles() {
+        for (let i = 0; i < particleCount; i++) {
+          const i3 = i * 3;
+          positions[i3] = 0;
+          positions[i3 + 1] = 0;
+          positions[i3 + 2] = 0;
+          colors[i3] = baseColors[i3];
+          colors[i3 + 1] = baseColors[i3 + 1];
+          colors[i3 + 2] = baseColors[i3 + 2];
+        }
+        points.rotation.set(0, 0, 0);
+        points.scale.setScalar(1);
+        material.opacity = 0;
+        message.style.opacity = '0';
+        message.style.visibility = 'hidden';
+        geometry.setDrawRange(0, particleCount);
+        geometry.attributes.position.needsUpdate = true;
+        geometry.attributes.color.needsUpdate = true;
+      }
+
+      // Восстанавливает исходный импульс, чтобы каждый разлёт начинался одинаково.
+      function resetScatter() {
+        velocities.set(initialVelocities);
+        for (let i = 0; i < particleCount; i++) {
+          const i3 = i * 3;
+          positions[i3] = targets[i3];
+          positions[i3 + 1] = targets[i3 + 1];
+          positions[i3 + 2] = targets[i3 + 2];
+        }
+        points.scale.setScalar(1);
+        geometry.attributes.position.needsUpdate = true;
+      }
+
+      function animate(nowMilliseconds) {
+        const now = nowMilliseconds * 0.001;
+        const delta = Math.min(now - previousTime, 0.05);
+        previousTime = now;
+        let elapsed = now - cycleStart;
+
+        if (elapsed >= cycleDuration) {
+          cycleStart += Math.floor(elapsed / cycleDuration) * cycleDuration;
+          elapsed = now - cycleStart;
+          previousPhase = -1;
+        }
+
+        let phase;
+        let localTime;
+        if (elapsed < birthEnd) {
+          phase = 0;
+          localTime = elapsed;
+        } else if (elapsed < bloomEnd) {
+          phase = 1;
+          localTime = elapsed - birthEnd;
+        } else if (elapsed < holdEnd) {
+          phase = 2;
+          localTime = elapsed - bloomEnd;
+        } else if (elapsed < scatterEnd) {
+          phase = 3;
+          localTime = elapsed - holdEnd;
+        } else {
+          phase = 4;
+          localTime = elapsed - scatterEnd;
+        }
+
+        if (phase !== previousPhase) {
+          if (phase === 0) resetParticles();
+          if (phase === 3) resetScatter();
+          previousPhase = phase;
+        }
+
+        if (phase === 0) {
+          // Яркая точка появляется мягко и остаётся в центре до начала роста.
+          material.opacity = smoothstep(localTime / CONFIG.durations.birth) * 0.95;
+          points.scale.setScalar(0.75 + localTime * 0.25);
+        } else if (phase === 1) {
+          // Каждая частица догоняет свою цель со своей скоростью и задержкой.
+          // Волна задержек направлена от центра цветка к внешним лепесткам.
+          material.opacity = 0.95;
+          for (let i = 0; i < particleCount; i++) {
+            const activeTime = localTime - delays[i];
+            if (activeTime <= 0) continue;
+            const i3 = i * 3;
+            const k = 1 - Math.exp(-speeds[i] * delta);
+            positions[i3] += (targets[i3] - positions[i3]) * k;
+            positions[i3 + 1] += (targets[i3 + 1] - positions[i3 + 1]) * k;
+            positions[i3 + 2] += (targets[i3 + 2] - positions[i3 + 2]) * k;
+          }
+          geometry.attributes.position.needsUpdate = true;
+        } else if (phase === 2) {
+          // Последние частицы точно занимают места, затем цветок дышит и мерцает.
+          points.rotation.y += delta * 0.24;
+          const breath = 1 + Math.sin(localTime * TAU / CONFIG.durations.hold) * 0.025;
+          points.scale.setScalar(breath);
+          for (let i = 0; i < particleCount; i++) {
+            const i3 = i * 3;
+            positions[i3] = targets[i3];
+            positions[i3 + 1] = targets[i3 + 1];
+            positions[i3 + 2] = targets[i3 + 2];
+            const shimmer = 0.82 + 0.18 * Math.sin(now * 3.2 + phases[i]);
+            colors[i3] = baseColors[i3] * shimmer;
+            colors[i3 + 1] = baseColors[i3 + 1] * shimmer;
+            colors[i3 + 2] = baseColors[i3 + 2] * shimmer;
+          }
+          geometry.attributes.position.needsUpdate = true;
+          geometry.attributes.color.needsUpdate = true;
+        } else if (phase === 3) {
+          // Разлёт: инерция, небольшой вихревой шум, затухание и тёплый цвет.
+          const progress = clamp(localTime / CONFIG.durations.scatter, 0, 1);
+          const colorProgress = easeOutCubic(progress);
+          material.opacity = 0.95 * (1 - smoothstep(progress));
+          points.rotation.y += delta * 0.24 * (1 - progress);
+          points.scale.setScalar(1);
+          for (let i = 0; i < particleCount; i++) {
+            const i3 = i * 3;
+            const noise = CONFIG.scatter.noise * delta;
+            const wave = now * 1.7 + phases[i];
+            velocities[i3] += Math.sin(wave + positions[i3 + 1]) * noise;
+            velocities[i3 + 1] += Math.cos(wave + positions[i3 + 2]) * noise * 0.45
+              - CONFIG.scatter.gravity * delta;
+            velocities[i3 + 2] += Math.cos(wave + positions[i3]) * noise;
+            positions[i3] += velocities[i3] * delta;
+            positions[i3 + 1] += velocities[i3 + 1] * delta;
+            positions[i3 + 2] += velocities[i3 + 2] * delta;
+            colors[i3] = mix(baseColors[i3], scatterColor.r, colorProgress);
+            colors[i3 + 1] = mix(baseColors[i3 + 1], scatterColor.g, colorProgress);
+            colors[i3 + 2] = mix(baseColors[i3 + 2], scatterColor.b, colorProgress);
+          }
+          geometry.attributes.position.needsUpdate = true;
+          geometry.attributes.color.needsUpdate = true;
+        } else {
+          // Одна невидимая в разлёте частица становится искрой на время паузы.
+          // Остальные не отправляются на GPU благодаря уменьшенному диапазону отрисовки.
+          positions[0] = 0;
+          positions[1] = 0;
+          positions[2] = 0;
+          colors[0] = edgeColor.r;
+          colors[1] = edgeColor.g;
+          colors[2] = edgeColor.b;
+          material.opacity = 0.5 * (1 - smoothstep(localTime / CONFIG.durations.pause));
+          points.rotation.set(0, 0, 0);
+          points.scale.setScalar(1);
+          geometry.setDrawRange(0, 1);
+          geometry.attributes.position.needsUpdate = true;
+          geometry.attributes.color.needsUpdate = true;
+
+          // После исчезновения частиц появляется признание, а перед новым циклом мягко гаснет.
+          const textProgress = localTime / CONFIG.durations.pause;
+          const textOpacity = smoothstep(textProgress / 0.24)
+            * (1 - smoothstep((textProgress - 0.8) / 0.2));
+          message.style.visibility = textOpacity > 0.005 ? 'visible' : 'hidden';
+          message.style.opacity = textOpacity.toFixed(3);
+          message.style.transform = `translate(-50%, ${12 * (1 - textOpacity)}px)`;
+        }
+
+        // Независимый от формы параллакс камеры; на сенсорных экранах он просто остаётся нулевым.
+        cameraX += (mouseX * CONFIG.camera.parallax - cameraX) * Math.min(delta * 3, 1);
+        cameraY += (mouseY * CONFIG.camera.parallax - cameraY) * Math.min(delta * 3, 1);
+        // В портретной ориентации телефона отодвигаем камеру, чтобы лепестки не обрезались.
+        const portraitScale = Math.max(1, 0.9 / camera.aspect);
+        camera.position.set(
+          cameraX,
+          CONFIG.camera.lookAtY + (CONFIG.camera.height - CONFIG.camera.lookAtY) * portraitScale + cameraY,
+          CONFIG.camera.z * portraitScale
+        );
+        camera.lookAt(0, CONFIG.camera.lookAtY, 0);
+        renderer.render(scene, camera);
+        requestAnimationFrame(animate);
+      }
+
+      function onResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setPixelRatio(getPixelRatio());
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        createFlower();
+      }
+
+      window.addEventListener('resize', onResize, { passive: true });
+      window.addEventListener('orientationchange', () => setTimeout(onResize, 150), { passive: true });
+      document.addEventListener('visibilitychange', () => {
+        // После возврата из фона не даём таймеру перескочить через признание.
+        if (!document.hidden) {
+          cycleStart = performance.now() * 0.001;
+          previousTime = cycleStart;
+          previousPhase = -1;
+        }
+      });
+      window.addEventListener('pointermove', event => {
+        mouseX = (event.clientX / window.innerWidth - 0.5) * 2;
+        mouseY = -(event.clientY / window.innerHeight - 0.5) * 2;
+      }, { passive: true });
+      window.addEventListener('pointerleave', () => {
+        mouseX = 0;
+        mouseY = 0;
+      }, { passive: true });
+
+      createFlower();
+      const startTime = performance.now() * 0.001;
+      cycleStart = startTime;
+      previousTime = startTime;
+      requestAnimationFrame(animate);
+    })();
+  </script>
+</body>
+</html>
